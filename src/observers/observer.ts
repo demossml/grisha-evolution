@@ -56,6 +56,7 @@ export class Observer {
     if (this.opts.redactSecrets !== false) {
       if (event.error_message) event.error_message = this.secrets.redactText(event.error_message);
       if (event.stack_trace) event.stack_trace = this.secrets.redactText(event.stack_trace);
+      if (event.message_text) event.message_text = this.secrets.redactText(event.message_text);
       if (event.metadata) event.metadata = this.secrets.redactDict(event.metadata);
     }
 

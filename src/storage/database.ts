@@ -1,10 +1,9 @@
-import initSqlJs, { type Database as SqlJsDatabase, type SqlValue } from "sql.js";
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import BetterSqlite3 from "better-sqlite3";
+import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { createRequire } from "node:module";
 import { logger } from "../app/logger.js";
 
-const require = createRequire(import.meta.url);
+type SqlValue = string | number | bigint | Buffer | null;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS events (
@@ -13,10 +12,26 @@ CREATE TABLE IF NOT EXISTS events (
     timestamp       TEXT NOT NULL,
     severity        TEXT NOT NULL,
     source          TEXT NOT NULL,
+    schema_version  TEXT DEFAULT '1',
+    service         TEXT,
+    channel         TEXT,
     module          TEXT,
     operation       TEXT,
     task_id         TEXT,
     trace_id        TEXT,
+    conversation_id TEXT,
+    turn_id         TEXT,
+    message_id      TEXT,
+    agent_mode      TEXT,
+    provider        TEXT,
+    model           TEXT,
+    tool_name       TEXT,
+    tokens_in       INTEGER,
+    tokens_out      INTEGER,
+    redacted        INTEGER DEFAULT 0,
+    truncated       INTEGER DEFAULT 0,
+    message_role    TEXT,
+    message_text    TEXT,
     fingerprint     TEXT,
     payload         TEXT NOT NULL,
     created_at      TEXT NOT NULL DEFAULT (datetime('now'))
@@ -26,6 +41,38 @@ CREATE INDEX IF NOT EXISTS idx_events_fingerprint ON events(fingerprint);
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id);
 CREATE INDEX IF NOT EXISTS idx_events_trace ON events(trace_id);
 CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp);
+CREATE INDEX IF NOT EXISTS idx_events_conversation ON events(conversation_id);
+CREATE INDEX IF NOT EXISTS idx_events_turn ON events(turn_id);
+CREATE INDEX IF NOT EXISTS idx_events_message ON events(message_id);
+
+CREATE TABLE IF NOT EXISTS log_messages (
+    message_id      TEXT PRIMARY KEY,
+    event_id        TEXT,
+    conversation_id TEXT,
+    turn_id         TEXT,
+    role            TEXT NOT NULL,
+    channel         TEXT,
+    text            TEXT NOT NULL,
+    timestamp       TEXT NOT NULL,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conversation ON log_messages(conversation_id, timestamp);
+
+CREATE TABLE IF NOT EXISTS investigations (
+    investigation_id TEXT PRIMARY KEY,
+    trigger_type     TEXT NOT NULL,
+    question         TEXT,
+    scope_json       TEXT,
+    status           TEXT NOT NULL DEFAULT 'queued',
+    priority         TEXT NOT NULL DEFAULT 'P5',
+    created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+    started_at       TEXT,
+    completed_at     TEXT,
+    result_summary   TEXT,
+    error_message    TEXT,
+    report_id        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_investigations_status ON investigations(status);
 
 CREATE TABLE IF NOT EXISTS tasks (
     task_id                 TEXT PRIMARY KEY,
@@ -158,137 +205,109 @@ CREATE TABLE IF NOT EXISTS analysis_cooldowns (
 );
 `;
 
+const EVENT_EXTRA_COLUMNS: Array<[string, string]> = [
+  ["schema_version", "TEXT DEFAULT '1'"],
+  ["service", "TEXT"],
+  ["channel", "TEXT"],
+  ["conversation_id", "TEXT"],
+  ["turn_id", "TEXT"],
+  ["message_id", "TEXT"],
+  ["agent_mode", "TEXT"],
+  ["provider", "TEXT"],
+  ["model", "TEXT"],
+  ["tool_name", "TEXT"],
+  ["tokens_in", "INTEGER"],
+  ["tokens_out", "INTEGER"],
+  ["redacted", "INTEGER DEFAULT 0"],
+  ["truncated", "INTEGER DEFAULT 0"],
+  ["message_role", "TEXT"],
+  ["message_text", "TEXT"],
+];
+
 export class Database {
-  private db: SqlJsDatabase | null = null;
-  private dirty = false;
+  private db: BetterSqlite3.Database | null = null;
 
   constructor(
     public path: string,
-    private readonly _wal = true,
+    private readonly wal = true,
   ) {}
 
-  async connect(): Promise<void> {
+  connect(): void {
     mkdirSync(dirname(this.path), { recursive: true });
-    const SQL = await initSqlJs({
-      locateFile: (file) => {
-        try {
-          return require.resolve(`sql.js/dist/${file}`);
-        } catch {
-          return file;
-        }
-      },
-    });
-    if (existsSync(this.path)) {
-      const buf = readFileSync(this.path);
-      this.db = new SQL.Database(buf);
-    } else {
-      this.db = new SQL.Database();
+    this.db = new BetterSqlite3(this.path);
+    if (this.wal) {
+      this.db.pragma("journal_mode = WAL");
+      this.db.pragma("synchronous = NORMAL");
     }
-    this.db.run(SCHEMA);
+    this.db.exec(SCHEMA);
     this.migrate();
-    this.persist();
-    logger.info({ msg: "database.connected", path: this.path });
+    logger.info({ msg: "database.connected", path: this.path, wal: this.wal });
   }
 
   private migrate(): void {
-    const cols = this.all<{ name: string }>("PRAGMA table_info(errors)");
-    const names = new Set(cols.map((c) => c.name));
-    if (!names.has("last_analysis_at")) {
-      this.raw().run("ALTER TABLE errors ADD COLUMN last_analysis_at TEXT");
-      this.dirty = true;
-    }
-    const capCols = this.all<{ name: string }>("PRAGMA table_info(capabilities)");
-    const capNames = new Set(capCols.map((c) => c.name));
-    if (!capNames.has("last_analysis_at")) {
-      this.raw().run("ALTER TABLE capabilities ADD COLUMN last_analysis_at TEXT");
-      this.dirty = true;
-    }
-    if (!capNames.has("last_analysis_id")) {
-      this.raw().run("ALTER TABLE capabilities ADD COLUMN last_analysis_id TEXT");
-      this.dirty = true;
+    this.ensureColumn("errors", "last_analysis_at", "TEXT");
+    this.ensureColumn("capabilities", "last_analysis_at", "TEXT");
+    this.ensureColumn("capabilities", "last_analysis_id", "TEXT");
+    for (const [name, def] of EVENT_EXTRA_COLUMNS) {
+      this.ensureColumn("events", name, def);
     }
   }
 
-  private persist(): void {
-    if (!this.db) return;
-    const data = this.db.export();
-    writeFileSync(this.path, Buffer.from(data));
-    this.dirty = false;
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const cols = this.all<{ name: string }>(`PRAGMA table_info(${table})`);
+    if (!cols.some((c) => c.name === column)) {
+      this.raw().exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
   }
 
   close(): void {
     if (this.db) {
-      if (this.dirty) this.persist();
       this.db.close();
       this.db = null;
       logger.info({ msg: "database.closed" });
     }
   }
 
-  raw(): SqlJsDatabase {
+  raw(): BetterSqlite3.Database {
     if (!this.db) throw new Error("Database not connected");
     return this.db;
   }
 
-  execute(sql: string, params: SqlValue[] = []): { changes: number } {
-    this.raw().run(sql, params);
-    this.dirty = true;
-    this.persist();
-    // sql.js does not expose changes reliably for all statements
-    return { changes: 1 };
+  sizeBytes(): number {
+    try {
+      return statSync(this.path).size;
+    } catch {
+      return 0;
+    }
+  }
+
+  execute(sql: string, params: unknown[] = []): { changes: number } {
+    const info = this.raw().prepare(sql).run(...(params as SqlValue[]));
+    return { changes: info.changes };
   }
 
   get<T extends Record<string, unknown> = Record<string, unknown>>(
     sql: string,
-    params: SqlValue[] = [],
+    params: unknown[] = [],
   ): T | undefined {
-    const stmt = this.raw().prepare(sql);
-    stmt.bind(params);
-    if (stmt.step()) {
-      const row = stmt.getAsObject() as T;
-      stmt.free();
-      return row;
-    }
-    stmt.free();
-    return undefined;
+    return this.raw().prepare(sql).get(...(params as SqlValue[])) as T | undefined;
   }
 
   all<T extends Record<string, unknown> = Record<string, unknown>>(
     sql: string,
-    params: SqlValue[] = [],
+    params: unknown[] = [],
   ): T[] {
-    const stmt = this.raw().prepare(sql);
-    stmt.bind(params);
-    const rows: T[] = [];
-    while (stmt.step()) {
-      rows.push(stmt.getAsObject() as T);
-    }
-    stmt.free();
-    return rows;
+    return this.raw().prepare(sql).all(...(params as SqlValue[])) as T[];
   }
 
   transaction<T>(fn: () => T): T {
-    this.raw().run("BEGIN");
-    try {
-      const result = fn();
-      this.raw().run("COMMIT");
-      this.dirty = true;
-      this.persist();
-      return result;
-    } catch (e) {
-      try {
-        this.raw().run("ROLLBACK");
-      } catch {
-        /* ignore */
-      }
-      throw e;
-    }
+    return this.raw().transaction(fn)();
   }
 
   recoverStaleJobs(): number {
-    this.execute(
+    const result = this.execute(
       "UPDATE analysis_jobs SET status = 'queued', started_at = NULL WHERE status = 'analyzing'",
     );
-    return 0;
+    return result.changes;
   }
 }

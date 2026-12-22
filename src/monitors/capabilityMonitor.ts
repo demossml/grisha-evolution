@@ -43,7 +43,7 @@ export class CapabilityMonitor {
   detected = 0;
 
   constructor(
-    private readonly _eventRepo: EventRepository,
+    _eventRepo: EventRepository,
     private readonly taskRepo: TaskRepository,
     private readonly analysisRepo: AnalysisRepository,
     private readonly cooldownRepo: CooldownRepository,

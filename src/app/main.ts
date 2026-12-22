@@ -24,6 +24,8 @@ import { ReportGenerator } from "../reports/reportGenerator.js";
 import { PromptGenerator } from "../reports/promptGenerator.js";
 import { GitHubPublisher } from "../github/publisher.js";
 import { AuditLog } from "../security/audit.js";
+import { EvolutionApiServer } from "../api/server.js";
+import { assertHttpConfig, getHttpConfig } from "../api/config.js";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -56,7 +58,7 @@ export class EvolutionApp {
   constructor(configPath?: string) {
     this.settings = getSettings(configPath);
     ensureDirs();
-    const storagePath = this.settings.evolution.storage.path;
+    const storagePath = process.env.EVOLUTION_DB_PATH ?? this.settings.evolution.storage.path;
     const dbPath = isAbsolute(storagePath) ? storagePath : resolve(ROOT, storagePath);
     this.db = new Database(dbPath, this.settings.evolution.storage.wal);
   }
@@ -333,14 +335,25 @@ async function main(): Promise<void> {
     return;
   }
 
+  const httpConfig = getHttpConfig();
+  assertHttpConfig(httpConfig);
+  const apiServer = new EvolutionApiServer(app, httpConfig);
+  await apiServer.start();
+
   const shutdown = async () => {
+    await apiServer.stop();
     await app.stop();
     process.exit(0);
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 
-  logger.info({ msg: "evolution.ready", hint: "Waiting for events. Ctrl+C to stop." });
+  logger.info({
+    msg: "evolution.ready",
+    host: httpConfig.host,
+    port: httpConfig.port,
+    hint: "HTTP API started. Ctrl+C to stop.",
+  });
   // keep process alive
   await new Promise(() => {});
 }

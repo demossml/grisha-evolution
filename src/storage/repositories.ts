@@ -13,22 +13,112 @@ export class EventRepository {
     const payload = JSON.stringify(event);
     this.db.execute(
       `INSERT OR REPLACE INTO events
-       (event_id, event_type, timestamp, severity, source, module, operation,
-        task_id, trace_id, fingerprint, payload)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (event_id, event_type, timestamp, severity, source, schema_version, service,
+        channel, module, operation, task_id, trace_id, conversation_id, turn_id,
+        message_id, agent_mode, provider, model, tool_name, tokens_in, tokens_out,
+        redacted, truncated, message_role, message_text, fingerprint, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         event.event_id,
         event.event_type,
         event.timestamp,
         event.severity,
         event.source,
+        event.schema_version ?? "1",
+        event.service ?? null,
+        event.channel ?? null,
         event.module ?? null,
         event.operation ?? null,
         event.task_id ?? null,
         event.trace_id ?? null,
+        event.conversation_id ?? null,
+        event.turn_id ?? null,
+        event.message_id ?? null,
+        event.agent_mode ?? null,
+        event.provider ?? null,
+        event.model ?? null,
+        event.tool_name ?? null,
+        event.tokens_in ?? null,
+        event.tokens_out ?? null,
+        event.redacted ? 1 : 0,
+        event.truncated ? 1 : 0,
+        event.message_role ?? null,
+        event.message_text ?? null,
         event.fingerprint ?? null,
         payload,
       ],
+    );
+
+    const isMessage =
+      event.event_type === "message_received" || event.event_type === "message_sent";
+    if (isMessage) {
+      const text =
+        event.message_text ??
+        String((event.metadata as Record<string, unknown> | undefined)?.text ?? "");
+      const role =
+        event.message_role ?? (event.event_type === "message_received" ? "user" : "assistant");
+      this.db.execute(
+        `INSERT OR REPLACE INTO log_messages
+         (message_id, event_id, conversation_id, turn_id, role, channel, text, timestamp)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          event.message_id ?? event.event_id,
+          event.event_id,
+          event.conversation_id ?? null,
+          event.turn_id ?? null,
+          role,
+          event.channel ?? null,
+          text,
+          event.timestamp,
+        ],
+      );
+    }
+  }
+
+  list(filters: Record<string, string | number | undefined> = {}): Record<string, unknown>[] {
+    const where: string[] = [];
+    const params: Array<string | number> = [];
+    const add = (column: string, value: string | number | undefined) => {
+      if (value === undefined || value === "") return;
+      where.push(`${column} = ?`);
+      params.push(value);
+    };
+    add("event_type", filters.type);
+    add("severity", filters.severity);
+    add("module", filters.module);
+    add("task_id", filters.task_id);
+    add("trace_id", filters.trace_id);
+    add("conversation_id", filters.conversation_id);
+    add("turn_id", filters.turn_id);
+    add("message_id", filters.message_id);
+    if (filters.from) {
+      where.push("timestamp >= ?");
+      params.push(String(filters.from));
+    }
+    if (filters.to) {
+      where.push("timestamp <= ?");
+      params.push(String(filters.to));
+    }
+    if (filters.q) {
+      where.push("payload LIKE ?");
+      params.push(`%${String(filters.q)}%`);
+    }
+    const rawLimit = Number(filters.limit ?? 100);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 500) : 100;
+    const sql = `SELECT payload FROM events ${
+      where.length ? `WHERE ${where.join(" AND ")}` : ""
+    } ORDER BY timestamp DESC, event_id DESC LIMIT ?`;
+    params.push(limit);
+    return this.db
+      .all<{ payload: string }>(sql, params)
+      .map((r) => JSON.parse(r.payload) as Record<string, unknown>);
+  }
+
+  messagesByConversation(conversationId: string, limit = 50): Record<string, unknown>[] {
+    const bounded = Math.min(Math.max(limit, 1), 200);
+    return this.db.all(
+      `SELECT * FROM log_messages WHERE conversation_id = ? ORDER BY timestamp DESC LIMIT ?`,
+      [conversationId, bounded],
     );
   }
 
@@ -137,6 +227,11 @@ export class ErrorRepository {
       "UPDATE errors SET last_analysis_id = ?, last_analysis_at = ? WHERE fingerprint = ?",
       [analysisId, nowIso(), fingerprint],
     );
+  }
+
+  list(limit = 50): Record<string, unknown>[] {
+    const bounded = Math.min(Math.max(limit, 1), 500);
+    return this.db.all("SELECT * FROM errors ORDER BY last_seen DESC LIMIT ?", [bounded]);
   }
 }
 
@@ -291,6 +386,11 @@ export class AnalysisRepository {
 
   getReport(reportId: string): Record<string, unknown> | null {
     return this.db.get("SELECT * FROM analysis_reports WHERE report_id = ?", [reportId]) ?? null;
+  }
+
+  listReports(limit = 50): Record<string, unknown>[] {
+    const bounded = Math.min(Math.max(limit, 1), 500);
+    return this.db.all("SELECT * FROM analysis_reports ORDER BY created_at DESC LIMIT ?", [bounded]);
   }
 
   listQueued(limit = 20): Record<string, unknown>[] {

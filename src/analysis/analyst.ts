@@ -49,7 +49,7 @@ Rules:
 export class LLMAnalyst {
   constructor(
     private readonly eventRepo: EventRepository,
-    private readonly _errorRepo: ErrorRepository,
+    _errorRepo: ErrorRepository,
     private readonly analysisRepo: AnalysisRepository,
     private readonly contextBuilder: ContextBuilder,
     private readonly reportGen: ReportGenerator,

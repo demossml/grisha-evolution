@@ -8,6 +8,57 @@
 - Публикации только в ветки `evolution/*`
 - Сбой Evolution **не останавливает** Core
 
+## HTTP API (волна 1)
+
+Сервис предоставляет HTTP API на `127.0.0.1:4100` (по умолчанию):
+
+```text
+GET  /health
+GET  /api/v1/status
+POST /api/v1/events              # EVOLUTION_INGEST_TOKEN
+GET  /api/v1/logs
+POST /api/v1/logs/query
+GET  /api/v1/logs/:event_id
+GET  /api/v1/conversations/:id/messages
+GET  /api/v1/traces/:trace_id
+GET  /api/v1/errors
+GET  /api/v1/reports
+GET  /api/v1/reports/:report_id
+POST /api/v1/investigations
+GET  /api/v1/investigations
+GET  /api/v1/investigations/:id
+```
+
+Токены задаются только через env:
+
+```text
+EVOLUTION_AGENT_TOKEN   — чтение логов/отчётов и запуск расследований
+EVOLUTION_INGEST_TOKEN  — приём событий от Grisha Core
+```
+
+Пример запуска:
+
+```bash
+cp .env.example .env
+# заполнить EVOLUTION_AGENT_TOKEN и EVOLUTION_INGEST_TOKEN
+set -a; source .env; set +a
+npm run dev
+```
+
+Пример запроса:
+
+```bash
+curl -H "Authorization: Bearer $EVOLUTION_AGENT_TOKEN" \
+  http://127.0.0.1:4100/api/v1/status
+
+curl -X POST -H "Authorization: Bearer $EVOLUTION_INGEST_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"events":[{"event_type":"message_received","source":"grisha_core","message_text":"hello"}]}' \
+  http://127.0.0.1:4100/api/v1/events
+```
+
+Для доступа снаружи используется существующий домен и reverse proxy (`deploy/nginx-evolution.conf`), см. `deploy/grisha-evolution.service`.
+
 ## Требования
 
 - Node.js **≥ 20**

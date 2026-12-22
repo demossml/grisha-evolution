@@ -1,0 +1,17 @@
+[Unit]
+Description=Grisha Evolution collector and API
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/grisha-evolution
+EnvironmentFile=%h/.config/grisha-evolution/evolution.env
+ExecStart=/usr/bin/env node dist/app/main.js
+Restart=always
+RestartSec=3
+MemoryMax=512M
+TimeoutStopSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
