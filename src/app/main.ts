@@ -15,6 +15,9 @@ import {
 } from "../storage/repositories.js";
 import { StorageManager } from "../storage/storageManager.js";
 import { LogQueryService } from "../query/logQueryService.js";
+import { OpenAiCompatibleClient } from "../llm/openAiCompatibleClient.js";
+import { InvestigationRepository } from "../investigation/investigationRepository.js";
+import { InvestigationWorker } from "../investigation/investigationWorker.js";
 import { Observer } from "../observers/observer.js";
 import { CapabilityMonitor } from "../monitors/capabilityMonitor.js";
 import { PerformanceMonitor } from "../monitors/performanceMonitor.js";
@@ -59,6 +62,9 @@ export class EvolutionApp {
   collector!: EventCollector;
   storageManager!: StorageManager;
   logQuery!: LogQueryService;
+  llmClient!: OpenAiCompatibleClient;
+  investigationRepo!: InvestigationRepository;
+  investigationWorker!: InvestigationWorker;
 
   constructor(configPath?: string) {
     this.settings = getSettings(configPath);
@@ -104,6 +110,19 @@ export class EvolutionApp {
       maintenanceIntervalMs: storageCfg.maintenance_interval_seconds * 1000,
     });
     this.logQuery = new LogQueryService(this.db, this.eventRepo);
+    const llmApiKey = process.env.EVOLUTION_LLM_API_KEY ?? process.env.DEEPSEEK_API_KEY ?? "";
+    const llmBaseUrl = process.env.EVOLUTION_LLM_BASE_URL ?? evo.llm.base_url;
+    const llmModel = process.env.EVOLUTION_LLM_MODEL ?? evo.llm.model;
+    const llmTimeoutSeconds = Number(
+      process.env.EVOLUTION_LLM_TIMEOUT_SECONDS ?? evo.llm.timeout_seconds,
+    );
+    this.llmClient = new OpenAiCompatibleClient({
+      baseUrl: llmBaseUrl,
+      apiKey: llmApiKey,
+      model: llmModel,
+      timeoutMs: Number.isFinite(llmTimeoutSeconds) ? llmTimeoutSeconds * 1000 : 120_000,
+      providerKind: evo.llm.provider,
+    });
     this.observer = new Observer(
       this.eventRepo,
       this.errorRepo,
@@ -144,9 +163,23 @@ export class EvolutionApp {
       reportGen,
       promptGen,
       this.audit,
-      new StubLLMProvider(),
+      this.llmClient.configured ? this.llmClient : new StubLLMProvider(),
     );
     this.manual = new ManualAnalyzer(this.db, this.analysisRepo, this.audit);
+    this.investigationRepo = new InvestigationRepository(this.db);
+    this.investigationWorker = new InvestigationWorker({
+      db: this.db,
+      logQuery: this.logQuery,
+      eventRepo: this.eventRepo,
+      analysisRepo: this.analysisRepo,
+      investigationRepo: this.investigationRepo,
+      audit: this.audit,
+      llm: this.llmClient,
+      maxIterations: evo.llm.max_iterations,
+      defaultMaxTokens: evo.llm.token_budget.per_analysis,
+      defaultTimeoutSeconds: evo.llm.timeout_seconds,
+      pollIntervalMs: 1000,
+    });
     this.publisher = new GitHubPublisher(this.db, this.audit, {
       enabled: evo.github.enabled,
       branchPrefix: evo.github.branch_prefix,
@@ -166,6 +199,10 @@ export class EvolutionApp {
 
     this.stopFlag = false;
     this.scheduleAnalysisLoop();
+    if (evo.llm.enabled && evo.llm.investigation_enabled) {
+      if (this.llmClient.configured) this.investigationWorker.start();
+      else logger.warn({ msg: "investigation.worker_disabled", reason: "llm_not_configured" });
+    }
     try {
       this.storageManager.maintain();
     } catch (err) {
@@ -199,6 +236,7 @@ export class EvolutionApp {
     clearTimeout(this.analysisTimer ?? undefined);
     clearInterval(this.retentionTimer ?? undefined);
     clearInterval(this.storageTimer ?? undefined);
+    await this.investigationWorker?.stop();
     await this.collector.stop();
     this.audit.record("system_stopped");
     this.db.close();
@@ -264,6 +302,10 @@ export class EvolutionApp {
       last_24h: summary,
       events_total: this.eventRepo.count(),
       storage: this.storageManager.getStatus(),
+      investigation_worker: {
+        llm_configured: this.llmClient.configured,
+        model: process.env.EVOLUTION_LLM_MODEL ?? this.settings.evolution.llm.model,
+      },
       token_budget: {
         used_today: used,
         daily_limit: this.settings.evolution.llm.token_budget.daily,

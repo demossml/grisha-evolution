@@ -109,6 +109,17 @@ export class LogQueryService {
     return this.eventRepo.list(filters);
   }
 
+  getRecentMessages(conversationId: string, limit = 20): Record<string, unknown>[] {
+    const bounded = Math.min(Math.max(limit, 1), 200);
+    return this.db
+      .all<Record<string, unknown>>(
+        `SELECT * FROM log_messages WHERE conversation_id = ?
+         ORDER BY timestamp DESC LIMIT ?`,
+        [conversationId, bounded],
+      )
+      .reverse();
+  }
+
   getMessageWindow(messageId: string, limit = 5): Record<string, unknown>[] {
     const anchor = this.db.get<Record<string, unknown>>(
       "SELECT * FROM log_messages WHERE message_id = ? OR event_id = ?",

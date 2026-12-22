@@ -18,6 +18,12 @@ const EvolutionSchema = z.object({
       enabled: z.boolean().default(true),
       automatic_analysis: z.boolean().default(true),
       manual_analysis: z.boolean().default(true),
+      investigation_enabled: z.boolean().default(true),
+      provider: z.string().default("deepseek"),
+      base_url: z.string().default("https://api.deepseek.com"),
+      model: z.string().default("deepseek-v4-pro"),
+      timeout_seconds: z.number().default(120),
+      max_iterations: z.number().default(6),
       max_concurrent_analyses: z.number().default(2),
       token_budget: z
         .object({

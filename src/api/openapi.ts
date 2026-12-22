@@ -80,6 +80,9 @@ export function buildOpenApi(): Record<string, unknown> {
       "/api/v1/investigations/{investigation_id}": {
         get: { summary: "Get one investigation", responses: { "200": ok, "404": { description: "Not found" } } },
       },
+      "/api/v1/investigations/{investigation_id}/cancel": {
+        post: { summary: "Cancel a queued or running investigation", responses: { "200": ok, "409": { description: "Cannot cancel" } } },
+      },
       "/api/v1/openapi.json": { get: { summary: "OpenAPI document", responses: { "200": ok } } },
     },
   };

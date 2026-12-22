@@ -1,7 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { EvolutionApp } from "../app/main.js";
-import { newId, nowIso } from "../collector/eventModels.js";
 import type { EvolutionHttpConfig } from "./config.js";
 import { buildOpenApi } from "./openapi.js";
 
@@ -280,39 +279,57 @@ export class EvolutionApiServer {
 
     if (method === "POST" && path === "/api/v1/investigations") {
       const body = await readJson(req, this.config.maxBodyBytes);
-      const investigationId = newId("inv");
-      const now = nowIso();
       const trigger = typeof body.trigger === "string" ? body.trigger : "manual";
       const question = typeof body.question === "string" ? body.question : null;
       const scope = body.scope && typeof body.scope === "object" ? body.scope : null;
-      this.app.db.execute(
-        `INSERT INTO investigations
-         (investigation_id, trigger_type, question, scope_json, status, priority, created_at)
-         VALUES (?, ?, ?, ?, 'queued', 'P5', ?)`,
-        [investigationId, trigger, question, scope ? JSON.stringify(scope) : null, now],
-      );
-      this.audit("investigation.start", { method, path, investigation_id: investigationId, trigger });
-      sendJson(res, 202, { ok: true, investigation_id: investigationId, status: "queued" });
+      const context = body.context && typeof body.context === "object" ? body.context : null;
+      const budget = body.budget && typeof body.budget === "object" ? body.budget : null;
+      const created = this.app.investigationRepo.create({
+        trigger,
+        question,
+        scope: scope as Record<string, unknown> | null,
+        context: context as Record<string, unknown> | null,
+        budget: budget as Record<string, unknown> | null,
+      });
+      this.audit("investigation.start", {
+        method,
+        path,
+        investigation_id: created.investigation_id,
+        trigger,
+      });
+      sendJson(res, 202, { ok: true, ...created });
       return;
     }
 
     if (method === "GET" && path === "/api/v1/investigations") {
       const limit = parseLimit(url.searchParams.get("limit"), 50);
-      const items = this.app.db.all(
-        "SELECT * FROM investigations ORDER BY created_at DESC LIMIT ?",
-        [limit],
-      );
+      const items = this.app.investigationRepo.list(limit);
       this.audit("investigations.list", { method, path, count: items.length });
       sendJson(res, 200, { ok: true, items });
       return;
     }
 
+    if (method === "POST" && path.startsWith("/api/v1/investigations/") && path.endsWith("/cancel")) {
+      const investigationId = decodeURIComponent(
+        path.slice("/api/v1/investigations/".length, -"/cancel".length),
+      );
+      const result = this.app.investigationRepo.cancel(investigationId);
+      if (!result.ok) {
+        throw new HttpError(result.error === "investigation_not_found" ? 404 : 409, result.error ?? "cancel_failed");
+      }
+      this.audit("investigations.cancel", {
+        method,
+        path,
+        investigation_id: investigationId,
+        status: result.status,
+      });
+      sendJson(res, 200, { ok: true, investigation_id: investigationId, status: result.status });
+      return;
+    }
+
     if (method === "GET" && path.startsWith("/api/v1/investigations/")) {
       const investigationId = decodeURIComponent(path.slice("/api/v1/investigations/".length));
-      const item = this.app.db.get(
-        "SELECT * FROM investigations WHERE investigation_id = ?",
-        [investigationId],
-      );
+      const item = this.app.investigationRepo.get(investigationId);
       if (!item) throw new HttpError(404, "investigation_not_found");
       this.audit("investigations.get", { method, path, investigation_id: investigationId });
       sendJson(res, 200, { ok: true, item });

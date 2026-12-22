@@ -92,6 +92,8 @@ CREATE TABLE IF NOT EXISTS investigations (
     trigger_type     TEXT NOT NULL,
     question         TEXT,
     scope_json       TEXT,
+    context_json     TEXT,
+    budget_json      TEXT,
     status           TEXT NOT NULL DEFAULT 'queued',
     priority         TEXT NOT NULL DEFAULT 'P5',
     created_at       TEXT NOT NULL DEFAULT (datetime('now')),
@@ -99,7 +101,9 @@ CREATE TABLE IF NOT EXISTS investigations (
     completed_at     TEXT,
     result_summary   TEXT,
     error_message    TEXT,
-    report_id        TEXT
+    report_id        TEXT,
+    tokens_used      INTEGER NOT NULL DEFAULT 0,
+    cancel_requested INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_investigations_status ON investigations(status);
 
@@ -320,6 +324,10 @@ export class Database {
     this.ensureColumn("errors", "last_analysis_at", "TEXT");
     this.ensureColumn("capabilities", "last_analysis_at", "TEXT");
     this.ensureColumn("capabilities", "last_analysis_id", "TEXT");
+    this.ensureColumn("investigations", "context_json", "TEXT");
+    this.ensureColumn("investigations", "budget_json", "TEXT");
+    this.ensureColumn("investigations", "tokens_used", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("investigations", "cancel_requested", "INTEGER NOT NULL DEFAULT 0");
     for (const [name, def] of EVENT_EXTRA_COLUMNS) {
       this.ensureColumn("events", name, def);
     }
