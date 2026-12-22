@@ -1,6 +1,6 @@
 evolution:
   enabled: true
-  mode: observer  # observer | analyzing | paused
+  mode: observer
 
   llm:
     enabled: true
@@ -37,13 +37,13 @@ evolution:
     reports_retention: permanent
 
   github:
-    enabled: false  # enable when GitHub App is configured
+    enabled: false
     branch_prefix: "evolution/"
     allow_main_write: false
     allow_main_merge: false
     allow_production_access: false
     create_pull_requests: true
-    repository: ""  # owner/repo
+    repository: ""
 
   development:
     code_generation: false
@@ -61,5 +61,5 @@ evolution:
     batch_size: 50
 
   logging:
-    level: INFO
+    level: info
     format: json
