@@ -255,7 +255,10 @@ export class EvolutionApiServer {
     }
 
     if (method === "GET" && path === "/api/v1/errors") {
-      const items = this.app.errorRepo.list(parseLimit(url.searchParams.get("limit"), 50));
+      const items = this.app.errorRepo.list(
+        parseLimit(url.searchParams.get("limit"), 50),
+        url.searchParams.get("status") ?? undefined,
+      );
       this.audit("errors.list", { method, path, count: items.length });
       sendJson(res, 200, { ok: true, items });
       return;
@@ -284,12 +287,18 @@ export class EvolutionApiServer {
       const scope = body.scope && typeof body.scope === "object" ? body.scope : null;
       const context = body.context && typeof body.context === "object" ? body.context : null;
       const budget = body.budget && typeof body.budget === "object" ? body.budget : null;
+      const scopeRecord = scope as Record<string, unknown> | null;
+      const contextRecord = context as Record<string, unknown> | null;
+      const fingerprint =
+        (scopeRecord && typeof scopeRecord.fingerprint === "string" ? scopeRecord.fingerprint : null) ??
+        (contextRecord && typeof contextRecord.fingerprint === "string" ? contextRecord.fingerprint : null);
       const created = this.app.investigationRepo.create({
         trigger,
         question,
-        scope: scope as Record<string, unknown> | null,
-        context: context as Record<string, unknown> | null,
+        scope: scopeRecord,
+        context: contextRecord,
         budget: budget as Record<string, unknown> | null,
+        fingerprint,
       });
       this.audit("investigation.start", {
         method,

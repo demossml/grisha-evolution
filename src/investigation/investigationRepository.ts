@@ -7,6 +7,7 @@ export interface CreateInvestigationInput {
   scope?: Record<string, unknown> | null;
   context?: Record<string, unknown> | null;
   budget?: Record<string, unknown> | null;
+  fingerprint?: string | null;
 }
 
 export interface CancelResult {
@@ -23,8 +24,8 @@ export class InvestigationRepository {
     this.db.execute(
       `INSERT INTO investigations
        (investigation_id, trigger_type, question, scope_json, context_json, budget_json,
-        status, priority, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'queued', 'P5', ?)`,
+        fingerprint, status, priority, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 'P5', ?)`,
       [
         investigationId,
         input.trigger,
@@ -32,6 +33,7 @@ export class InvestigationRepository {
         input.scope ? JSON.stringify(input.scope) : null,
         input.context ? JSON.stringify(input.context) : null,
         input.budget ? JSON.stringify(input.budget) : null,
+        input.fingerprint ?? null,
         nowIso(),
       ],
     );
@@ -42,6 +44,37 @@ export class InvestigationRepository {
     return (
       this.db.get("SELECT * FROM investigations WHERE investigation_id = ?", [investigationId]) ??
       null
+    );
+  }
+
+  activeCount(): number {
+    const row = this.db.get<{ c: number }>(
+      "SELECT COUNT(*) AS c FROM investigations WHERE status IN ('queued', 'running')",
+    );
+    return row?.c ?? 0;
+  }
+
+  canAutoInvestigate(fingerprint: string, cooldownMinutes: number): boolean {
+    const row = this.db.get<{ last_investigation_at: string }>(
+      "SELECT last_investigation_at FROM investigation_cooldowns WHERE fingerprint = ?",
+      [fingerprint],
+    );
+    if (!row) return true;
+    const last = Date.parse(row.last_investigation_at);
+    if (!Number.isFinite(last)) return true;
+    return Date.now() - last >= cooldownMinutes * 60_000;
+  }
+
+  markAutoInvestigated(fingerprint: string): void {
+    const now = nowIso();
+    const day = now.slice(0, 10);
+    this.db.execute(
+      `INSERT INTO investigation_cooldowns (fingerprint, last_investigation_at, day_key)
+       VALUES (?, ?, ?)
+       ON CONFLICT(fingerprint) DO UPDATE SET
+         last_investigation_at = excluded.last_investigation_at,
+         day_key = excluded.day_key`,
+      [fingerprint, now, day],
     );
   }
 

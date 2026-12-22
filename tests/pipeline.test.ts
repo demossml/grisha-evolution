@@ -25,6 +25,7 @@ evolution:
   llm:
     enabled: true
     automatic_analysis: true
+    investigation_enabled: false
     token_budget:
       daily: 100000
   storage:

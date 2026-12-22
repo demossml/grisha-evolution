@@ -34,6 +34,13 @@ const EvolutionSchema = z.object({
         .default({}),
     })
     .default({}),
+  triggers: z
+    .object({
+      auto_investigate: z.boolean().default(true),
+      cooldown_minutes: z.number().default(60),
+      max_concurrent: z.number().default(1),
+    })
+    .default({}),
   observer: z
     .object({
       enabled: z.boolean().default(true),

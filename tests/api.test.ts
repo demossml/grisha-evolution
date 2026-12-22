@@ -27,6 +27,7 @@ evolution:
   llm:
     enabled: true
     automatic_analysis: false
+    investigation_enabled: false
   storage:
     path: "${dbPath.replace(/\\/g, "/")}"
     wal: true

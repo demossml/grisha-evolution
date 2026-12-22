@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS investigations (
     scope_json       TEXT,
     context_json     TEXT,
     budget_json      TEXT,
+    fingerprint      TEXT,
     status           TEXT NOT NULL DEFAULT 'queued',
     priority         TEXT NOT NULL DEFAULT 'P5',
     created_at       TEXT NOT NULL DEFAULT (datetime('now')),
@@ -105,7 +106,13 @@ CREATE TABLE IF NOT EXISTS investigations (
     tokens_used      INTEGER NOT NULL DEFAULT 0,
     cancel_requested INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS idx_investigations_status ON investigations(status);
+ CREATE INDEX IF NOT EXISTS idx_investigations_status ON investigations(status);
+
+CREATE TABLE IF NOT EXISTS investigation_cooldowns (
+    fingerprint             TEXT PRIMARY KEY,
+    last_investigation_at   TEXT NOT NULL,
+    day_key                 TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS tasks (
     task_id                 TEXT PRIMARY KEY,
@@ -328,6 +335,8 @@ export class Database {
     this.ensureColumn("investigations", "budget_json", "TEXT");
     this.ensureColumn("investigations", "tokens_used", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("investigations", "cancel_requested", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("investigations", "fingerprint", "TEXT");
+    this.raw().exec("CREATE INDEX IF NOT EXISTS idx_investigations_fingerprint ON investigations(fingerprint)");
     for (const [name, def] of EVENT_EXTRA_COLUMNS) {
       this.ensureColumn("events", name, def);
     }

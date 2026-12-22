@@ -18,6 +18,7 @@ import { LogQueryService } from "../query/logQueryService.js";
 import { OpenAiCompatibleClient } from "../llm/openAiCompatibleClient.js";
 import { InvestigationRepository } from "../investigation/investigationRepository.js";
 import { InvestigationWorker } from "../investigation/investigationWorker.js";
+import { InvestigationTrigger } from "../investigation/investigationTrigger.js";
 import { Observer } from "../observers/observer.js";
 import { CapabilityMonitor } from "../monitors/capabilityMonitor.js";
 import { PerformanceMonitor } from "../monitors/performanceMonitor.js";
@@ -65,6 +66,7 @@ export class EvolutionApp {
   llmClient!: OpenAiCompatibleClient;
   investigationRepo!: InvestigationRepository;
   investigationWorker!: InvestigationWorker;
+  investigationTrigger!: InvestigationTrigger;
 
   constructor(configPath?: string) {
     this.settings = getSettings(configPath);
@@ -167,6 +169,13 @@ export class EvolutionApp {
     );
     this.manual = new ManualAnalyzer(this.db, this.analysisRepo, this.audit);
     this.investigationRepo = new InvestigationRepository(this.db);
+    this.investigationTrigger = new InvestigationTrigger(this.investigationRepo, this.audit, {
+      autoInvestigate: evo.triggers.auto_investigate && evo.llm.investigation_enabled && this.llmClient.configured,
+      cooldownMinutes: evo.triggers.cooldown_minutes,
+      maxConcurrent: evo.triggers.max_concurrent,
+      maxTokens: evo.llm.token_budget.per_analysis,
+      timeoutSeconds: evo.llm.timeout_seconds,
+    });
     this.investigationWorker = new InvestigationWorker({
       db: this.db,
       logQuery: this.logQuery,
@@ -188,6 +197,7 @@ export class EvolutionApp {
     });
 
     this.bus.subscribe((e) => this.observer.handle(e));
+    this.bus.subscribe((e) => this.investigationTrigger.handle(e));
     this.bus.subscribe((e) => this.capability.handle(e));
     this.bus.subscribe((e) => this.performance.handle(e));
 

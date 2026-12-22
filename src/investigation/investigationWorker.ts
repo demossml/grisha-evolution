@@ -373,6 +373,10 @@ export class InvestigationWorker {
       sections.events = this.opts.logQuery.queryLogs({
         from: stringOrUndefined(scope.from),
         to: stringOrUndefined(scope.to),
+        severity: stringOrUndefined(scope.severity),
+        q: stringOrUndefined(scope.q),
+        conversation_id: stringOrUndefined(scope.conversation_id),
+        turn_id: stringOrUndefined(scope.turn_id),
         limit: numberOrUndefined(scope.limit) ?? 100,
       });
     }

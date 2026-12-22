@@ -28,6 +28,11 @@ const GROUP_COLUMNS: Record<string, true> = {
   service: true,
   channel: true,
   agent_mode: true,
+  fingerprint: true,
+  error_type: true,
+  task_id: true,
+  message_id: true,
+  trace_id: true,
 };
 const METRICS: Record<string, string> = {
   count: "COUNT(*)",

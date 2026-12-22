@@ -271,8 +271,14 @@ export class ErrorRepository {
     );
   }
 
-  list(limit = 50): Record<string, unknown>[] {
+  list(limit = 50, status?: string): Record<string, unknown>[] {
     const bounded = Math.min(Math.max(limit, 1), 500);
+    if (status) {
+      return this.db.all(
+        "SELECT * FROM errors WHERE status = ? ORDER BY last_seen DESC LIMIT ?",
+        [status, bounded],
+      );
+    }
     return this.db.all("SELECT * FROM errors ORDER BY last_seen DESC LIMIT ?", [bounded]);
   }
 }
