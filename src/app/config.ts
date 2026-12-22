@@ -55,9 +55,16 @@ const EvolutionSchema = z.object({
       backend: z.string().default("sqlite"),
       path: z.string().default("data/evolution.db"),
       wal: z.boolean().default(true),
+      max_db_bytes: z.number().default(5 * 1024 * 1024 * 1024),
+      soft_db_bytes: z.number().optional(),
+      hard_db_bytes: z.number().optional(),
+      reserve_bytes: z.number().default(200 * 1024 * 1024),
+      check_interval_seconds: z.number().default(300),
+      maintenance_interval_seconds: z.number().default(3600),
       ordinary_events_retention_days: z.number().default(30),
       errors_retention_days: z.number().default(180),
       reports_retention: z.string().default("permanent"),
+      fts_enabled: z.boolean().default(true),
     })
     .default({}),
   github: z

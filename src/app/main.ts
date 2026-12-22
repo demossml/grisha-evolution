@@ -13,6 +13,8 @@ import {
   TaskRepository,
   CooldownRepository,
 } from "../storage/repositories.js";
+import { StorageManager } from "../storage/storageManager.js";
+import { LogQueryService } from "../query/logQueryService.js";
 import { Observer } from "../observers/observer.js";
 import { CapabilityMonitor } from "../monitors/capabilityMonitor.js";
 import { PerformanceMonitor } from "../monitors/performanceMonitor.js";
@@ -39,6 +41,7 @@ export class EvolutionApp {
   private stopFlag = false;
   private analysisTimer: ReturnType<typeof setTimeout> | null = null;
   private retentionTimer: ReturnType<typeof setInterval> | null = null;
+  private storageTimer: ReturnType<typeof setInterval> | null = null;
 
   eventRepo!: EventRepository;
   errorRepo!: ErrorRepository;
@@ -54,6 +57,8 @@ export class EvolutionApp {
   manual!: ManualAnalyzer;
   publisher!: GitHubPublisher;
   collector!: EventCollector;
+  storageManager!: StorageManager;
+  logQuery!: LogQueryService;
 
   constructor(configPath?: string) {
     this.settings = getSettings(configPath);
@@ -77,8 +82,28 @@ export class EvolutionApp {
     this.cooldownRepo = new CooldownRepository(this.db);
     this.audit = new AuditLog(this.db);
     this.rules = new RuleEngine(resolve(CONFIG_DIR, "rules.yaml"));
-
     const evo = this.settings.evolution;
+    const storageCfg = evo.storage;
+    const maxBytes = Number(process.env.EVOLUTION_MAX_DB_BYTES ?? storageCfg.max_db_bytes);
+    const usable = Math.max(1024, maxBytes - storageCfg.reserve_bytes);
+    this.storageManager = new StorageManager(this.db, {
+      maxBytes,
+      softBytes: Number(
+        process.env.EVOLUTION_SOFT_DB_BYTES ??
+          storageCfg.soft_db_bytes ??
+          Math.floor(maxBytes * 0.8),
+      ),
+      hardBytes: Number(
+        process.env.EVOLUTION_HARD_DB_BYTES ??
+          storageCfg.hard_db_bytes ??
+          Math.floor(usable),
+      ),
+      reserveBytes: storageCfg.reserve_bytes,
+      ordinaryRetentionDays: storageCfg.ordinary_events_retention_days,
+      checkIntervalMs: storageCfg.check_interval_seconds * 1000,
+      maintenanceIntervalMs: storageCfg.maintenance_interval_seconds * 1000,
+    });
+    this.logQuery = new LogQueryService(this.db, this.eventRepo);
     this.observer = new Observer(
       this.eventRepo,
       this.errorRepo,
@@ -141,15 +166,26 @@ export class EvolutionApp {
 
     this.stopFlag = false;
     this.scheduleAnalysisLoop();
+    try {
+      this.storageManager.maintain();
+    } catch (err) {
+      logger.error({ msg: "storage.startup_maintenance_error", error: String(err) });
+    }
+    this.storageTimer = setInterval(() => {
+      try {
+        this.storageManager.maintain();
+      } catch (err) {
+        logger.error({ msg: "storage.maintenance_error", error: String(err) });
+      }
+    }, storageCfg.check_interval_seconds * 1000);
     this.retentionTimer = setInterval(() => {
       try {
-        const days = this.settings.evolution.storage.ordinary_events_retention_days;
-        const deleted = this.eventRepo.deleteOlderThan(days);
-        if (deleted) logger.info({ msg: "retention.purged_events", deleted, older_than_days: days });
+        this.storageManager.applyAgeRetention((days) => this.eventRepo.deleteOlderThan(days));
+        this.storageManager.maintain();
       } catch (err) {
         logger.error({ msg: "retention.error", error: String(err) });
       }
-    }, 3600_000);
+    }, Math.max(3600_000, storageCfg.maintenance_interval_seconds * 1000));
 
     this.lifecycle.transition(SystemState.RUNNING);
     this.lifecycle.transition(SystemState.OBSERVING);
@@ -160,8 +196,9 @@ export class EvolutionApp {
   async stop(): Promise<void> {
     this.lifecycle.transition(SystemState.STOPPED);
     this.stopFlag = true;
-    if (this.analysisTimer) clearTimeout(this.analysisTimer);
-    if (this.retentionTimer) clearInterval(this.retentionTimer);
+    clearTimeout(this.analysisTimer ?? undefined);
+    clearInterval(this.retentionTimer ?? undefined);
+    clearInterval(this.storageTimer ?? undefined);
     await this.collector.stop();
     this.audit.record("system_stopped");
     this.db.close();
@@ -226,6 +263,7 @@ export class EvolutionApp {
       github: this.publisher.stats,
       last_24h: summary,
       events_total: this.eventRepo.count(),
+      storage: this.storageManager.getStatus(),
       token_budget: {
         used_today: used,
         daily_limit: this.settings.evolution.llm.token_budget.daily,
@@ -233,8 +271,13 @@ export class EvolutionApp {
     };
   }
 
+  canAcceptIngest(): boolean {
+    return this.storageManager?.canAccept() ?? true;
+  }
+
   ingest(raw: Record<string, unknown>): boolean {
     if (!this.lifecycle.isActive && this.lifecycle.state !== SystemState.PAUSED) return false;
+    if (!this.canAcceptIngest()) return false;
     return this.collector.ingest(raw);
   }
 }

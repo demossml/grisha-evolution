@@ -32,11 +32,16 @@ CREATE TABLE IF NOT EXISTS events (
     truncated       INTEGER DEFAULT 0,
     message_role    TEXT,
     message_text    TEXT,
+    error_message   TEXT,
     fingerprint     TEXT,
     payload         TEXT NOT NULL,
     created_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_events_type ON events(event_type);
+CREATE INDEX IF NOT EXISTS idx_events_severity ON events(severity);
+CREATE INDEX IF NOT EXISTS idx_events_provider ON events(provider);
+CREATE INDEX IF NOT EXISTS idx_events_tool ON events(tool_name);
+CREATE INDEX IF NOT EXISTS idx_events_module ON events(module);
 CREATE INDEX IF NOT EXISTS idx_events_fingerprint ON events(fingerprint);
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id);
 CREATE INDEX IF NOT EXISTS idx_events_trace ON events(trace_id);
@@ -57,6 +62,30 @@ CREATE TABLE IF NOT EXISTS log_messages (
     created_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conversation ON log_messages(conversation_id, timestamp);
+CREATE INDEX IF NOT EXISTS idx_messages_turn ON log_messages(turn_id);
+CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON log_messages(timestamp);
+
+CREATE TABLE IF NOT EXISTS storage_stats (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    updated_at      TEXT NOT NULL,
+    db_bytes        INTEGER NOT NULL DEFAULT 0,
+    max_bytes       INTEGER NOT NULL DEFAULT 0,
+    soft_bytes      INTEGER NOT NULL DEFAULT 0,
+    hard_bytes      INTEGER NOT NULL DEFAULT 0,
+    events_count    INTEGER NOT NULL DEFAULT 0,
+    oldest_event_at TEXT,
+    last_prune_at   TEXT,
+    pruned_events   INTEGER NOT NULL DEFAULT 0,
+    alert           TEXT,
+    full            INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+    event_id UNINDEXED,
+    error_message,
+    message_text,
+    tokenize = 'unicode61'
+);
 
 CREATE TABLE IF NOT EXISTS investigations (
     investigation_id TEXT PRIMARY KEY,
@@ -222,10 +251,12 @@ const EVENT_EXTRA_COLUMNS: Array<[string, string]> = [
   ["truncated", "INTEGER DEFAULT 0"],
   ["message_role", "TEXT"],
   ["message_text", "TEXT"],
+  ["error_message", "TEXT"],
 ];
 
 export class Database {
   private db: BetterSqlite3.Database | null = null;
+  private fts = false;
 
   constructor(
     public path: string,
@@ -239,9 +270,50 @@ export class Database {
       this.db.pragma("journal_mode = WAL");
       this.db.pragma("synchronous = NORMAL");
     }
+    try {
+      const autoVacuum = Number(this.db.pragma("auto_vacuum", { simple: true }));
+      if (autoVacuum !== 2) {
+        this.db.pragma("auto_vacuum = INCREMENTAL");
+        this.db.exec("VACUUM");
+      }
+    } catch (err) {
+      logger.warn({ msg: "database.auto_vacuum_failed", error: String(err) });
+    }
     this.db.exec(SCHEMA);
     this.migrate();
-    logger.info({ msg: "database.connected", path: this.path, wal: this.wal });
+    this.fts = Boolean(
+      this.get(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'events_fts'",
+      ),
+    );
+    if (this.fts) this.backfillFts();
+    logger.info({ msg: "database.connected", path: this.path, wal: this.wal, fts: this.fts });
+  }
+
+  get hasFts(): boolean {
+    return this.fts;
+  }
+
+  private backfillFts(): void {
+    try {
+      const indexed = this.get<{ c: number }>("SELECT COUNT(*) AS c FROM events_fts")?.c ?? 0;
+      const total = this.get<{ c: number }>("SELECT COUNT(*) AS c FROM events")?.c ?? 0;
+      if (indexed !== 0 || total === 0) return;
+      const rows = this.all<{ event_id: string; error_message: string | null; message_text: string | null }>(
+        "SELECT event_id, error_message, message_text FROM events",
+      );
+      this.transaction(() => {
+        for (const row of rows) {
+          this.execute(
+            "INSERT INTO events_fts (event_id, error_message, message_text) VALUES (?, ?, ?)",
+            [row.event_id, row.error_message ?? "", row.message_text ?? ""],
+          );
+        }
+      });
+    } catch (err) {
+      logger.warn({ msg: "database.fts_backfill_failed", error: String(err) });
+      this.fts = false;
+    }
   }
 
   private migrate(): void {
@@ -274,11 +346,15 @@ export class Database {
   }
 
   sizeBytes(): number {
-    try {
-      return statSync(this.path).size;
-    } catch {
-      return 0;
+    let total = 0;
+    for (const suffix of ["", "-wal", "-shm"]) {
+      try {
+        total += statSync(`${this.path}${suffix}`).size;
+      } catch {
+        // file may not exist yet
+      }
     }
+    return total;
   }
 
   execute(sql: string, params: unknown[] = []): { changes: number } {

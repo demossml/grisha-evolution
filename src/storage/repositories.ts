@@ -16,8 +16,8 @@ export class EventRepository {
        (event_id, event_type, timestamp, severity, source, schema_version, service,
         channel, module, operation, task_id, trace_id, conversation_id, turn_id,
         message_id, agent_mode, provider, model, tool_name, tokens_in, tokens_out,
-        redacted, truncated, message_role, message_text, fingerprint, payload)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        redacted, truncated, message_role, message_text, error_message, fingerprint, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         event.event_id,
         event.event_type,
@@ -44,10 +44,19 @@ export class EventRepository {
         event.truncated ? 1 : 0,
         event.message_role ?? null,
         event.message_text ?? null,
+        event.error_message ?? null,
         event.fingerprint ?? null,
         payload,
       ],
     );
+
+    if (this.db.hasFts) {
+      this.db.execute("DELETE FROM events_fts WHERE event_id = ?", [event.event_id]);
+      this.db.execute(
+        "INSERT INTO events_fts (event_id, error_message, message_text) VALUES (?, ?, ?)",
+        [event.event_id, event.error_message ?? "", event.message_text ?? ""],
+      );
+    }
 
     const isMessage =
       event.event_type === "message_received" || event.event_type === "message_sent";
@@ -100,8 +109,30 @@ export class EventRepository {
       params.push(String(filters.to));
     }
     if (filters.q) {
-      where.push("payload LIKE ?");
-      params.push(`%${String(filters.q)}%`);
+      const q = String(filters.q).trim();
+      if (this.db.hasFts && q) {
+        const match = q
+          .split(/\s+/)
+          .filter(Boolean)
+          .map((token) => `"${token.replace(/"/g, '""')}"`)
+          .join(" AND ");
+        where.push("event_id IN (SELECT event_id FROM events_fts WHERE events_fts MATCH ?)");
+        params.push(match);
+      } else {
+        where.push("(payload LIKE ? OR COALESCE(error_message, '') LIKE ? OR COALESCE(message_text, '') LIKE ?)");
+        const like = `%${q}%`;
+        params.push(like, like, like);
+      }
+    }
+    if (filters.cursor) {
+      const cursor = String(filters.cursor);
+      const split = cursor.lastIndexOf("|");
+      if (split > 0) {
+        const cursorTs = cursor.slice(0, split);
+        const cursorId = cursor.slice(split + 1);
+        where.push("(timestamp < ? OR (timestamp = ? AND event_id < ?))");
+        params.push(cursorTs, cursorTs, cursorId);
+      }
     }
     const rawLimit = Number(filters.limit ?? 100);
     const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 500) : 100;
@@ -153,10 +184,21 @@ export class EventRepository {
   }
 
   deleteOlderThan(days: number): number {
-    const r = this.db.execute("DELETE FROM events WHERE timestamp < datetime('now', ?)", [
-      `-${days} days`,
-    ]);
-    return r.changes;
+    const cutoff = `-${days} days`;
+    return this.db.transaction(() => {
+      const rows = this.db.all<{ event_id: string }>(
+        "SELECT event_id FROM events WHERE timestamp < datetime('now', ?) ORDER BY timestamp ASC LIMIT 5000",
+        [cutoff],
+      );
+      if (rows.length === 0) return 0;
+      const ids = rows.map((r) => r.event_id);
+      const placeholders = ids.map(() => "?").join(", ");
+      if (this.db.hasFts) {
+        this.db.execute(`DELETE FROM events_fts WHERE event_id IN (${placeholders})`, ids);
+      }
+      const result = this.db.execute(`DELETE FROM events WHERE event_id IN (${placeholders})`, ids);
+      return result.changes;
+    });
   }
 }
 

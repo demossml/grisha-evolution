@@ -1,8 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { EvolutionApp } from "../app/main.js";
 import { newId, nowIso } from "../collector/eventModels.js";
 import type { EvolutionHttpConfig } from "./config.js";
+import { buildOpenApi } from "./openapi.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -79,6 +80,7 @@ function queryFilters(url: URL): Record<string, string | number> {
     "turn_id",
     "message_id",
     "q",
+    "cursor",
   ];
   const out: Record<string, string | number> = {};
   for (const key of keys) {
@@ -101,6 +103,8 @@ function filterValues(input: JsonObject): Record<string, string | number | undef
 
 export class EvolutionApiServer {
   private server: Server | null = null;
+  private readonly rateWindowStart = new Map<string, number>();
+  private readonly rateCounts = new Map<string, number>();
 
   constructor(
     private readonly app: EvolutionApp,
@@ -159,6 +163,12 @@ export class EvolutionApiServer {
       throw new HttpError(404, "not_found");
     }
     this.requireToken(req, this.config.agentToken);
+    this.enforceRateLimit(req);
+
+    if (method === "GET" && path === "/api/v1/openapi.json") {
+      sendJson(res, 200, buildOpenApi());
+      return;
+    }
 
     if (method === "GET" && path === "/api/v1/status") {
       const status = await this.app.status();
@@ -168,17 +178,46 @@ export class EvolutionApiServer {
     }
 
     if (method === "GET" && path === "/api/v1/logs") {
-      const items = this.app.eventRepo.list(queryFilters(url));
+      const filters = queryFilters(url);
+      const items = this.app.logQuery.queryLogs(filters);
+      const limit = typeof filters.limit === "number" ? filters.limit : 100;
+      const last = items[items.length - 1];
+      const nextCursor =
+        items.length >= limit && last && last.timestamp && last.event_id
+          ? `${String(last.timestamp)}|${String(last.event_id)}`
+          : null;
       this.audit("logs.query", { method, path, count: items.length });
-      sendJson(res, 200, { ok: true, items });
+      sendJson(res, 200, { ok: true, items, next_cursor: nextCursor });
       return;
     }
 
     if (method === "POST" && path === "/api/v1/logs/query") {
       const body = await readJson(req, this.config.maxBodyBytes);
-      const items = this.app.eventRepo.list(filterValues(body));
+      const items = this.app.logQuery.queryLogs(filterValues(body));
       this.audit("logs.query", { method, path, count: items.length });
       sendJson(res, 200, { ok: true, items });
+      return;
+    }
+
+    if (method === "POST" && path === "/api/v1/logs/sql") {
+      const body = await readJson(req, this.config.maxBodyBytes);
+      const query = typeof body.query === "string" ? body.query : "";
+      try {
+        const result = this.app.logQuery.readSql(query);
+        this.audit("logs.sql", {
+          method,
+          path,
+          columns: result.columns.length,
+          rows: result.rows.length,
+          truncated: result.truncated,
+          elapsed_ms: result.elapsed_ms,
+        });
+        sendJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "sql_error";
+        this.audit("logs.sql_rejected", { method, path, error: message });
+        throw new HttpError(400, message);
+      }
       return;
     }
 
@@ -202,9 +241,17 @@ export class EvolutionApiServer {
 
     if (method === "GET" && path.startsWith("/api/v1/traces/")) {
       const traceId = decodeURIComponent(path.slice("/api/v1/traces/".length));
-      const items = this.app.eventRepo.byTrace(traceId);
+      const items = this.app.logQuery.getTrace(traceId);
       this.audit("trace.get", { method, path, trace_id: traceId, count: items.length });
       sendJson(res, 200, { ok: true, trace_id: traceId, items });
+      return;
+    }
+
+    if (method === "GET" && path.startsWith("/api/v1/turns/")) {
+      const turnId = decodeURIComponent(path.slice("/api/v1/turns/".length));
+      const bundle = this.app.logQuery.getTurnBundle(turnId);
+      this.audit("turn.get", { method, path, turn_id: turnId, events: bundle.events.length });
+      sendJson(res, 200, { ok: true, ...bundle });
       return;
     }
 
@@ -276,6 +323,7 @@ export class EvolutionApiServer {
   }
 
   private async ingest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.app.canAcceptIngest()) throw new HttpError(507, "storage_full");
     const body = await readJson(req, this.config.maxBodyBytes);
     const rawEvents = Array.isArray(body.events) ? body.events : [body];
     if (rawEvents.length > 100) throw new HttpError(413, "too_many_events");
@@ -301,6 +349,26 @@ export class EvolutionApiServer {
       expected === this.config.agentToken ? this.config.ingestToken : this.config.agentToken;
     if (other && sameToken(token, other)) throw new HttpError(403, "forbidden");
     throw new HttpError(401, "unauthorized");
+  }
+
+  private enforceRateLimit(req: IncomingMessage): void {
+    const limit = this.config.rateLimitPerMinute ?? 300;
+    if (limit <= 0) return;
+    const token = bearerToken(req) ?? "";
+    const tokenHash = createHash("sha256").update(token).digest("hex").slice(0, 16);
+    const key = `${req.socket.remoteAddress ?? "unknown"}:${tokenHash}`;
+    const now = Date.now();
+    const windowStart = this.rateWindowStart.get(key) ?? now;
+    if (now - windowStart >= 60_000) {
+      this.rateWindowStart.set(key, now);
+      this.rateCounts.set(key, 0);
+    }
+    const count = (this.rateCounts.get(key) ?? 0) + 1;
+    this.rateCounts.set(key, count);
+    if (count > limit) {
+      this.audit("rate_limited", { limit, window_ms: 60_000 });
+      throw new HttpError(429, "rate_limited");
+    }
   }
 
   private audit(action: string, details: Record<string, unknown>): void {
