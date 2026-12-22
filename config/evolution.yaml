@@ -1,0 +1,65 @@
+evolution:
+  enabled: true
+  mode: observer  # observer | analyzing | paused
+
+  llm:
+    enabled: true
+    automatic_analysis: true
+    manual_analysis: true
+    max_concurrent_analyses: 2
+    token_budget:
+      per_analysis: 8000
+      daily: 30000
+      monthly: 500000
+
+  observer:
+    enabled: true
+    fingerprinting: true
+    deduplication: true
+    cooldown_minutes: 60
+
+  capability_monitor:
+    enabled: true
+    analyze_failed_tasks: true
+    analyze_partial_tasks: true
+    analyze_blocked_tasks: true
+
+  performance_monitor:
+    enabled: true
+    anomaly_threshold_factor: 2.5
+
+  storage:
+    backend: sqlite
+    path: data/evolution.db
+    wal: true
+    ordinary_events_retention_days: 30
+    errors_retention_days: 180
+    reports_retention: permanent
+
+  github:
+    enabled: false  # enable when GitHub App is configured
+    branch_prefix: "evolution/"
+    allow_main_write: false
+    allow_main_merge: false
+    allow_production_access: false
+    create_pull_requests: true
+    repository: ""  # owner/repo
+
+  development:
+    code_generation: false
+    code_modification: false
+    automatic_merge: false
+    automatic_deployment: false
+
+  security:
+    redact_secrets: true
+    sanitize_external_data: true
+    audit_actions: true
+
+  queue:
+    max_size: 10000
+    batch_size: 50
+
+  logging:
+    level: INFO
+    format: json
